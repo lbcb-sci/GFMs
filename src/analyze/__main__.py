@@ -6,12 +6,13 @@ from transformers import BertConfig, BertForMaskedLM, AutoTokenizer
 import src.analyze as analyze
 from src.analyze.plotting import *
 import torch
-from src.utils import get_logger, count_parameters, DATA_TOKENIZER_PAIRS, get_plot_stem, get_cache_path, run_key
+from src.utils import get_logger, count_parameters, DATA_TOKENIZER_PAIRS, get_plot_stem, get_cache_path, run_key, select_pairs
 from src.utils.paths import PATHS
 
 
 def main() -> None:
     args = parse_args()
+    print(args)
 
     logger = get_logger('<analyze>'); args.logger = logger
     stem = get_plot_stem(args.description)
@@ -19,8 +20,11 @@ def main() -> None:
     logger.info(f' args: {args}')
     logger.info(f' running on device {args.device}')
 
+    select_pairs(args.pairs)
+    logger.info(f' analyzing pairs: {[run_key(*p) for p in DATA_TOKENIZER_PAIRS]}')
+
     # paths = get_huggingface_paths(args.N)
-    paths = get_local_paths(args.N, shuffle=False)
+    paths = get_local_paths(args.N, shuffle=False, base=args.models_dir)
     pprint(paths)
 
     tokenizers = load_tokenizers(paths)
@@ -55,6 +59,11 @@ def main() -> None:
         #     pprint(results)
         #     print_results(results)
 
+        case 'stability':
+            results = run_or_load('stability', lambda: analyze.token_stability(models, tokenizers, args), args, logger)
+            print_results(results)
+            plot_stability_by_frequency(results, stem)
+
         case 'embeddings':
             results = run_or_load('embeddings', lambda: analyze.embeddings(models, tokenizers, args), args, logger)
             pprint(results)
@@ -82,7 +91,7 @@ def run_or_load(name: str, compute_fn, args, logger) -> dict:
 def parse_args():
     parser = argparse.ArgumentParser(description='Analyze the trained models.')
 
-    parser.add_argument('--type', type=str, required=True, choices=['static', 'distribution', 'fisher', 'embeddings'],
+    parser.add_argument('--type', type=str, required=True, choices=['static', 'distribution', 'fisher', 'embeddings', 'stability'],
                         help='type of analysis to perform')
     parser.add_argument('--device', type=str, choices=['cpu', 'cuda'], default='cuda')
     parser.add_argument('--samples', type=int, default=256)
@@ -91,31 +100,42 @@ def parse_args():
                         help='optional description to add to the run path')
     parser.add_argument('--cache', action='store_true',
                         help='load fisher results from cache if available, save otherwise')
-    parser.add_argument('-N', '--num-models', type=int, default=5, help='number of models per dataset/tokenizer to analyze')
+    parser.add_argument('-N', type=int, default=5, help='number of models per dataset/tokenizer to analyze')
+    parser.add_argument('--pairs', type=str, nargs='+', default=None,
+                        help='models to analyze, e.g. wiki_bpe dna_bpe cdna_kmer (default: all in DATA_TOKENIZER_PAIRS)')
+    parser.add_argument('--models-dir', type=Path, default=None,
+                        help='dir holding <model>/<seed>/ folders (default: PATHS["analyze"]/models; '
+                             'PATHS["analyze"]/models_init for the untrained models)')
 
     return parser.parse_args()
 
 
-def get_huggingface_paths(N: int) -> dict:
-    username = PATHS['username']
+# def get_huggingface_paths(N: int) -> dict:
+#     username = PATHS['username']
+#     result = {}
+
+#     for data, tok, type in DATA_TOKENIZER_PAIRS:
+#         key = run_key(data, tok, type)
+#         result[key] = [f'{username}/bert-90M-{data}-{tok}-{idx}' for idx in range(1, N + 1)]
+
+#     return result
+
+
+def get_local_paths(N: int, shuffle: bool, base: Path | None = None) -> dict:
+    '''First N model folders (sorted by seed) of each model: <base>/<model name>/<seed>, e.g. models/cdna_kmer/3.
+    Default base is PATHS['analyze']/models, filled by scripts/link_models.py (models_init for untrained models).
+    Seed folders need not be contiguous. (shuffle is unused, kept for the call signature.)'''
+    base = Path(base or Path(PATHS['analyze']) / 'models')
     result = {}
 
     for data, tok, type in DATA_TOKENIZER_PAIRS:
         key = run_key(data, tok, type)
-        result[key] = [f'{username}/bert-90M-{data}-{tok}-{idx}' for idx in range(1, N + 1)]
-
-    return result
-
-
-def get_local_paths(N: int, shuffle: bool) -> dict:
-    base = PATHS['analyze']
-    suffix = 'shuffle' if shuffle else 'nonshuffle'
-    result = {}
-
-    for data, tok, type in DATA_TOKENIZER_PAIRS:
-        key = run_key(data, tok, type)
-        type_suffix = f'_{type}' if type else ''
-        result[key] = [base / f'{data}_{tok}_{suffix}{type_suffix}' / str(idx) for idx in range(1, N + 1)]
+        model_dir = base / key
+        seeds = sorted((p for p in model_dir.glob('*') if p.name.isdigit()), key=lambda p: int(p.name))
+        if len(seeds) < N:
+            raise FileNotFoundError(f' {key}: need {N} models in {model_dir}, found {len(seeds)} ({[p.name for p in seeds]}); '
+                                    f'lower -N or restrict with --pairs')
+        result[key] = seeds[:N]
 
     return result
 
@@ -125,6 +145,8 @@ def print_results(results: dict) -> None:
         print(key)
         print('-' * 20)
         for metric, value in metrics.items():
+            if hasattr(value, 'shape') and getattr(value, 'ndim', 0) > 0:
+                continue  # per-token arrays are kept in the results/cache, not printed
             print(f'{metric}\t\t{value}')
 
 

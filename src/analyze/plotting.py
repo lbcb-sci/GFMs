@@ -21,19 +21,61 @@ COLOR_DNA_BPE  = "#AB2617"
 COLOR_DNA_KMER = COLOR_DNA_BPE
 
 # Colors and legend for the dataset-type barplots
-_DATASET_COLORS = {'wiki': '#56B4E9', 'OG2': '#E69F00', 'ncRNA': '#D55E00', 'cDNA': '#CC3311'}
-_DATASET_LEGEND = {'#56B4E9': 'Wikipedia', '#E69F00': 'OpenGenome2', '#D55E00': 'ncRNA', '#CC3311': 'cDNA'}
-_TYPE_DISPLAY = {'OG2': 'OpenGenome2', 'ncRNA': 'ncRNA', 'cDNA': 'cDNA'}
+_DATASET_COLORS = {'wiki': '#56B4E9', 'OG2': '#E69F00', 'DNA': '#117733', 'ncRNA': '#D55E00', 'cDNA': '#CC3311', 'CDS': '#882255'}
+_TYPE_DISPLAY   = {'wiki': 'Wikipedia', 'OG2': 'OpenGenome2', 'DNA': 'Genomic', 'ncRNA': 'ncRNA', 'cDNA': 'cDNA', 'CDS': 'CDS'}
+_DATASET_LEGEND = {_DATASET_COLORS[t]: _TYPE_DISPLAY[t] for t in _DATASET_COLORS}
 def _dataset_label(data, tok, type):
     domain = "Text" if data == "text" else "DNA"
     tokenizer = "BPE" if tok == "bpe" else "k-mer"
-    suffix = " " + _TYPE_DISPLAY.get(type, type) if type else ""
+    suffix = " " + _TYPE_DISPLAY.get(type, type) if type and data != "text" else ""
     return f"{domain} {tokenizer}{suffix}"
 
 _DATASET_LABELS = {
     run_key(data, tok, type): _dataset_label(data, tok, type)
     for data, tok, type in DATA_TOKENIZER_PAIRS
 }
+
+
+def _active_legend() -> dict:
+    '''color -> dataset name, only for dataset types among the currently analyzed pairs.'''
+    types = dict.fromkeys(ty for _, _, ty in DATA_TOKENIZER_PAIRS)
+    return {_DATASET_COLORS[t]: _TYPE_DISPLAY[t] for t in types}
+
+
+def _cells() -> list:
+    '''One panel per dataset type among the analyzed pairs, in DATA_TOKENIZER_PAIRS order:
+    (type, title, [pairs of that type]); DNA panels hold BPE and/or k-mer.'''
+    cells = {}
+    for pair in DATA_TOKENIZER_PAIRS:
+        cells.setdefault(pair[2], []).append(pair)
+    return [(ty, _TYPE_DISPLAY.get(ty, ty), pairs) for ty, pairs in cells.items()]
+
+
+def _panel_grid(fig, n_panels: int, first_wide: bool, hspace: float, wspace: float):
+    '''Axes for n_panels in two columns. If first_wide, the first panel spans a whole row on top.
+    Returns (axes, right_column_axes, bottom_axes).'''
+    rest  = n_panels - 1 if first_wide else n_panels
+    nrows = (1 if first_wide else 0) + max(1, -(-rest // 2))
+    gs = GridSpec(nrows, 2, figure=fig, hspace=hspace, wspace=wspace)
+    axes, right, pos = [], [], []
+    if first_wide:
+        axes.append(fig.add_subplot(gs[0, :])); pos.append((0, None))
+    for i in range(rest):
+        r, c = (1 if first_wide else 0) + i // 2, i % 2
+        ax = fig.add_subplot(gs[r, c]); axes.append(ax); pos.append((r, c))
+        if c == 1: right.append(ax)
+    # bottom = lowest panel in each column (the wide panel counts for both columns)
+    lowest = {}
+    for ax, (r, c) in zip(axes, pos):
+        for col in ((0, 1) if c is None else (c,)):
+            if col not in lowest or r >= lowest[col][0]:
+                lowest[col] = (r, ax)
+    bottom = list(dict.fromkeys(ax for _, ax in lowest.values()))
+    return axes, right, bottom
+
+
+def _tok_label(tok: str) -> str:
+    return 'BPE' if tok == 'bpe' else r'$k$-mer'
 
 
 def barplot(
@@ -108,8 +150,8 @@ def plot_kl_divergence(results: dict, stem: str = '') -> None:
     labels = [_DATASET_LABELS[run_key(d, t, ty)] for d, t, ty in DATA_TOKENIZER_PAIRS]
     colors = [_DATASET_COLORS[ty] for _, _, ty in DATA_TOKENIZER_PAIRS]
 
-    fig, ax = barplot(None, *lists, labels=labels, colors=colors,
-                      legend=_DATASET_LEGEND, ylabel="KL divergence")
+    barplot(None, *lists, labels=labels, colors=colors,
+            legend=_active_legend(), ylabel="KL divergence")
 
     plt.tight_layout()
     _savefig('kl_divergence', stem)
@@ -124,8 +166,8 @@ def plot_entropy(results: dict, stem: str = '') -> None:
     colors = [_DATASET_COLORS[ty] for _, _, ty in DATA_TOKENIZER_PAIRS]
     hatches = ['/' if t == 'kmer' else '' for _, t, _ in DATA_TOKENIZER_PAIRS]
 
-    fig, ax = barplot(None, *lists, labels=labels, colors=colors, hatches=hatches,
-                      legend=_DATASET_LEGEND, ylabel="Entropy (bits)",
+    barplot(None, *lists, labels=labels, colors=colors, hatches=hatches,
+                      legend=_active_legend(), ylabel="Entropy (bits)",
                       legend_loc='upper left', legend_fontsize=7,
                       tick_fontsize=12, ylabel_fontsize=12, figsize=(8, 5))
 
@@ -175,13 +217,8 @@ def order_fisher_full(fisher: dict):
 def plot_fisher_information(results: dict, stem: str = ''):
     init()
 
-    # 2x2 grid: one cell per dataset type; DNA cells show BPE + k-mer side by side
-    _cells = [
-        ('wiki',  'Wikipedia',   [('text', 'bpe', 'wiki')]),
-        ('OG2',   'OpenGenome2', [('dna', 'bpe', 'OG2'),   ('dna', 'kmer', 'OG2')]),
-        ('ncRNA', 'ncRNA',       [('dna', 'bpe', 'ncRNA'), ('dna', 'kmer', 'ncRNA')]),
-        ('cDNA',  'cDNA',        [('dna', 'bpe', 'cDNA'),  ('dna', 'kmer', 'cDNA')]),
-    ]
+    # one panel per dataset type (wiki full width on top); DNA panels show BPE + k-mer side by side
+    cells = _cells()
 
     _ylabels = ['Embeddings', 'Transformers', 'Head']
     def _fmt_label(val, _pos):
@@ -199,25 +236,32 @@ def plot_fisher_information(results: dict, stem: str = ''):
         return arr.mean(axis=0), arr.std(axis=0, ddof=1)
 
     y_pos = np.arange(3)
-    fig, axes = plt.subplots(2, 2, figsize=(8, 4), sharey=True)
+    first_wide = cells[0][0] == 'wiki'
+    n_rows = (1 if first_wide else 0) + -(-(len(cells) - first_wide) // 2)
+    fig = plt.figure(figsize=(8, 2 * n_rows))
+    ax_slots, right_axes, bottom_axes = _panel_grid(fig, len(cells), first_wide, hspace=0.35, wspace=0.15)
+    # share y across all panels
+    for ax in ax_slots[1:]:
+        ax.sharey(ax_slots[0])
 
-    for (type_, title, groups), ax in zip(_cells, axes.flat):
+    for (type_, title, groups), ax in zip(cells, ax_slots):
         color = _DATASET_COLORS[type_]
         stats = [_per_model_stats(results[run_key(d, t, ty)]['fisher_full']) for d, t, ty in groups]
 
         if len(stats) == 1:
             mean, std = stats[0]
             ax.barh(y_pos, mean, xerr=std, height=0.6, color=color,
-                    edgecolor='black', linewidth=0.5, error_kw=dict(elinewidth=0.8, capsize=3))
+                    edgecolor='black', linewidth=0.5, hatch='///' if groups[0][1] == 'kmer' else '',
+                    error_kw=dict(elinewidth=0.8, capsize=3))
         else:
             h = 0.4
             mean0, std0 = stats[0]
             mean1, std1 = stats[1]
             ax.barh(y_pos + h/2, mean0, xerr=std0, height=h, color=color,
-                    edgecolor='black', linewidth=0.5, label='BPE',
+                    edgecolor='black', linewidth=0.5, label=_tok_label(groups[0][1]),
                     error_kw=dict(elinewidth=0.8, capsize=3))
             ax.barh(y_pos - h/2, mean1, xerr=std1, height=h, color=color,
-                    edgecolor='black', linewidth=0.5, hatch='///', label=r'$k$-mer',
+                    edgecolor='black', linewidth=0.5, hatch='///', label=_tok_label(groups[1][1]),
                     error_kw=dict(elinewidth=0.8, capsize=3))
             ax.legend(fontsize=9)
 
@@ -227,30 +271,26 @@ def plot_fisher_information(results: dict, stem: str = ''):
         ax.tick_params(axis='x', which='both', length=0)
         ax.margins(y=0.2)
         ax.set_yticks(y_pos)
+        # y is shared across panels, so the formatter is shared too: hide right-column labels per axis
+        # with tick_params (set_ticklabels([]) would blank every panel)
         ax.yaxis.set_major_formatter(FuncFormatter(_fmt_label))
-
-    for ax in axes[1]:
-        ax.set_xlabel('')
+        if ax in right_axes:
+            ax.tick_params(axis='y', labelleft=False)
 
     fig.canvas.draw()
-    plt.tight_layout()
-    plt.subplots_adjust(bottom=0.12)
-    left_pos  = axes[1, 0].get_position()
-    right_pos = axes[1, 1].get_position()
+    height = fig.get_figheight()
+    plt.subplots_adjust(bottom=0.65 / height, left=0.16, right=0.97, top=1 - 0.35 / height)
+    left_pos    = bottom_axes[0].get_position()
+    right_pos   = bottom_axes[-1].get_position()
     mid_x = (left_pos.x0 + right_pos.x1) / 2
-    fig.text(mid_x, 0.02, 'Normalized Fisher Information', ha='center', fontsize=12)
+    fig.text(mid_x, 0.12 / height, 'Normalized Fisher Information', ha='center', fontsize=12)
     _savefig('fisher', stem)
     plt.close()
 
 
 def plot_full_fisher_information(results: dict, stem: str = ''):
-    # 2x2 grid; one cell per dataset type; bars show mean across 5 models
-    _cells = [
-        ('wiki',  'Wikipedia',   [('text', 'bpe', 'wiki')]),
-        ('OG2',   'OpenGenome2', [('dna', 'bpe', 'OG2'),   ('dna', 'kmer', 'OG2')]),
-        ('ncRNA', 'ncRNA',       [('dna', 'bpe', 'ncRNA'), ('dna', 'kmer', 'ncRNA')]),
-        ('cDNA',  'cDNA',        [('dna', 'bpe', 'cDNA'),  ('dna', 'kmer', 'cDNA')]),
-    ]
+    # one panel per dataset type (wiki full width on top); bars show mean across models
+    cells = _cells()
 
     def _mean_normalized(fisher_full_dict):
         all_y = []
@@ -263,16 +303,18 @@ def plot_full_fisher_information(results: dict, stem: str = ''):
         return xlabels, np.stack(all_y).mean(axis=0)
 
     init()
-    fig, axes = plt.subplots(2, 2, figsize=(12, 8), squeeze=False)
-    fig.subplots_adjust(top=0.95, bottom=0.18, hspace=0.2, wspace=0.12, left=0.07, right=0.99)
+    first_wide = cells[0][0] == 'wiki'
+    n_rows = (1 if first_wide else 0) + -(-(len(cells) - first_wide) // 2)
+    fig = plt.figure(figsize=(12, 4 * n_rows))
+    ax_slots, right_axes, bottom_axes = _panel_grid(fig, len(cells), first_wide, hspace=0.25, wspace=0.12)
+    fig.subplots_adjust(top=0.95, bottom=0.12, left=0.07, right=0.99)
 
-    for idx, ((type_, title, groups), ax) in enumerate(zip(_cells, axes.flat)):
+    for idx, ((type_, title, groups), ax) in enumerate(zip(cells, ax_slots)):
         color = _DATASET_COLORS[type_]
         fisher_lists = [results[run_key(d, t, ty)]['fisher_full'] for d, t, ty in groups]
 
         xlabels, mean_y0 = _mean_normalized(fisher_lists[0])
         y_pos = np.arange(len(xlabels))
-        row = idx // 2
 
         def _fmt_x(val, _pos):
             i = int(round(val))
@@ -282,12 +324,13 @@ def plot_full_fisher_information(results: dict, stem: str = ''):
             return ''
 
         if len(groups) == 1:
-            ax.bar(y_pos, mean_y0, color=color, edgecolor='black', linewidth=0.5)
+            ax.bar(y_pos, mean_y0, color=color, edgecolor='black', linewidth=0.5,
+                   hatch='///' if groups[0][1] == 'kmer' else '')
         else:
             _, mean_y1 = _mean_normalized(fisher_lists[1])
             w = 0.4
-            ax.bar(y_pos - w/2, mean_y0, width=w, color=color, edgecolor='black', linewidth=0.5, label='BPE')
-            ax.bar(y_pos + w/2, mean_y1, width=w, color=color, edgecolor='black', linewidth=0.5, hatch='///', label=r'$k$-mer')
+            ax.bar(y_pos - w/2, mean_y0, width=w, color=color, edgecolor='black', linewidth=0.5, label=_tok_label(groups[0][1]))
+            ax.bar(y_pos + w/2, mean_y1, width=w, color=color, edgecolor='black', linewidth=0.5, hatch='///', label=_tok_label(groups[1][1]))
             ax.legend(fontsize=9)
 
         ax.set_title(title, fontsize=12)
@@ -296,17 +339,17 @@ def plot_full_fisher_information(results: dict, stem: str = ''):
         ax.set_yticks([0.0, 0.5, 1.0])
         ax.tick_params(axis='y', labelsize=12)
 
-        if row == 1:
+        is_bottom_row = ax in bottom_axes
+        if is_bottom_row or (idx == 0 and first_wide):
             ax.xaxis.set_major_formatter(FuncFormatter(_fmt_x))
             ax.tick_params(axis='x', labelrotation=90, labelsize=12)
+            ax.set_xlabel('Layer', fontsize=14)
         else:
             ax.set_xticklabels([])
             ax.tick_params(axis='x', length=0)
 
-    for ax in axes[1]:
-        ax.set_xlabel('Layer', fontsize=14)
-    for ax in axes[:, 0]:
-        ax.set_ylabel('Normalized Fisher Information', fontsize=14)
+        if ax not in right_axes:
+            ax.set_ylabel('Normalized Fisher Information', fontsize=14)
 
     fig.canvas.draw()
     _savefig('full_fisher', stem)
@@ -316,20 +359,24 @@ def plot_full_fisher_information(results: dict, stem: str = ''):
 def plot_average_distribution(results: dict, stem: str = ''):
     init()
 
-    n_rows = 4
+    # text panel (if any) centered on its own row, then DNA panels two per row
+    pairs   = list(DATA_TOKENIZER_PAIRS)
+    centred = pairs[0][0] == 'text'
+    rest    = len(pairs) - centred
+    n_rows  = (1 if centred else 0) + max(1, -(-rest // 2))
     fig = plt.figure(figsize=(12, 2.2 * n_rows))
     gs = GridSpec(n_rows, 4, figure=fig, hspace=0.5, wspace=0.5)
 
-    ax_slots = [
-        fig.add_subplot(gs[0, 1:3]),
-        fig.add_subplot(gs[1, 0:2]), fig.add_subplot(gs[1, 2:4]),
-        fig.add_subplot(gs[2, 0:2]), fig.add_subplot(gs[2, 2:4]),
-        fig.add_subplot(gs[3, 0:2]), fig.add_subplot(gs[3, 2:4]),
-    ]
+    ax_slots, rows = [], []
+    if centred:
+        ax_slots.append(fig.add_subplot(gs[0, 1:3])); rows.append(0)
+    for j in range(rest):
+        r, c = (1 if centred else 0) + j // 2, j % 2
+        ax_slots.append(fig.add_subplot(gs[r, 2 * c:2 * c + 2])); rows.append(r)
 
-    last_row_axes = ax_slots[5:]
+    last_row_axes = [ax for ax, r in zip(ax_slots, rows) if r == n_rows - 1]
 
-    for i, (ax, (data, tok, type)) in enumerate(zip(ax_slots, DATA_TOKENIZER_PAIRS)):
+    for i, (ax, (data, tok, type)) in enumerate(zip(ax_slots, pairs)):
         key = run_key(data, tok, type)
         n = 10 if data == 'text' else 50
         dist = results[key]['mean_dist'][:n]
@@ -342,14 +389,16 @@ def plot_average_distribution(results: dict, stem: str = ''):
         ax.tick_params(axis='both', labelsize=12)
 
         ymax = float(dist.max())
-        decimals = 3 if i in (1, 2) else 2
+        decimals = 3 if type == 'OG2' else 2  # OG2 distributions are flat, need more digits
         ax.set_yticks([0, round(ymax / 2, decimals), round(ymax, decimals)])
 
         if ax in last_row_axes:
             ax.set_xlabel('Token Rank', fontsize=14)
 
     fig.text(0.02, 0.5, 'Average Softmax Probability', va='center', rotation='vertical', fontsize=14)
-    plt.subplots_adjust(left=0.10, top=0.95, bottom=0.08, right=0.97)
+    # margins in inches so the x-label fits however many rows there are
+    height = fig.get_figheight()
+    plt.subplots_adjust(left=0.10, top=1 - 0.45 / height, bottom=0.85 / height, right=0.97)
     _savefig('dist', stem)
     plt.close()
 
@@ -357,7 +406,7 @@ def plot_average_distribution(results: dict, stem: str = ''):
 def plot_jensen_shannon(results: dict, stem: str = ''):
     init()
 
-    fig, ax = plt.subplots(figsize=(7, 3))
+    _, ax = plt.subplots(figsize=(7, 3))
 
     all_vals = []
     legend_handles = {}
@@ -503,3 +552,35 @@ def plot_jensen_shannon(results: dict, stem: str = ''):
 #     _savefig('mi_matrix_full', stem)
 #     plt.close()
 #     #plt.show()
+
+_DATASET_MARKERS = {'wiki': 'o', 'OG2': 's', 'DNA': 'D', 'ncRNA': '^', 'cDNA': 'v', 'CDS': 'P'}
+
+
+def plot_stability_by_frequency(results: dict, stem: str = '', k: int = 10):
+    '''Per-token top-k neighbor overlap across seeds, averaged within token-frequency bins.
+    One line per dataset/tokenizer; color + marker = dataset, dashed = k-mer. Bins with < 20 tokens are not drawn.'''
+    init()
+    fig, ax = plt.subplots(figsize=(7, 3.5))
+
+    for data, tok, type_ in DATA_TOKENIZER_PAIRS:
+        key = run_key(data, tok, type_)
+        bins = results[key][f'binned_top_{k}']
+        labels = list(bins.keys())
+        x = np.arange(len(labels))
+        y = np.array([b['mean'] if b['n_tokens'] >= 20 else np.nan for b in bins.values()])
+        ax.plot(x, y, color=_DATASET_COLORS[type_], marker=_DATASET_MARKERS.get(type_, 'o'), markersize=6,
+                linestyle='--' if tok == 'kmer' else '-', linewidth=2, label=_DATASET_LABELS[key])
+
+    def _edge(v): return f'{v:.0e}'.replace('e-0', 'e-')
+    edges = [tuple(float(v) for v in lab.strip('(]').split(', ')) for lab in labels]
+    ticks = [f'<{_edge(hi)}' if lo == 0 else f'>{_edge(lo)}' if hi >= 1 else f'{_edge(lo)}–{_edge(hi)}' for lo, hi in edges]
+    ax.set_xticks(x)
+    ax.set_xticklabels(ticks, fontsize=9)
+    ax.set_xlabel('Token frequency in training data (share of all tokens)')
+    ax.set_ylabel(f'Top-{k} neighbor overlap\nacross seeds')
+    ax.set_ylim(0, None)
+    ax.grid(axis='y', color='0.9', linewidth=0.8)
+    ax.legend(fontsize=8, loc='upper left', frameon=False)
+    plt.tight_layout()
+    _savefig(f'stability_by_frequency_top{k}', stem)
+    plt.close()

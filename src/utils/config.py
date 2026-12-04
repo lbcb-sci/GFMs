@@ -1,3 +1,4 @@
+import os
 from torch.multiprocessing import cpu_count
 from transformers import BertConfig, TrainingArguments
 
@@ -12,6 +13,11 @@ def get_training_args(run_name: str, seed: int, **args):
     '''
 
     workers = min(16, args['batch_size'])
+
+    # HF's WandbCallback only reads the project from the WANDB_PROJECT env var
+    # (TrainingArguments.project is used by Trackio only). setdefault -> the shell can still override it.
+    # v2 models (re-split data, from 2026-11-24) log to their own project; v1 runs are in 'DNA_embeddings'
+    os.environ.setdefault('WANDB_PROJECT', 'DNA_embeddings_v2')
 
     return TrainingArguments(
         # checkpoint location
@@ -39,8 +45,13 @@ def get_training_args(run_name: str, seed: int, **args):
         save_steps=10_000,
         eval_steps=1_000,
 
+        # bf16 mixed precision (v2 models, from 2026-11-24): 6.5x faster than fp32 on our A100s (benchmark, batch 96 x 512)
         fp16=False,
-        bf16=False,
+        bf16=True,
+
+        # batches of similar-length sequences: little padding (random batches were ~50% padding, since ~19% of
+        # sequences exceed 512 tokens and nearly every batch was padded to 512); each sequence still stands alone
+        train_sampling_strategy='group_by_length',  # transformers >= 5 name of group_by_length=True
 
         label_smoothing_factor=0.0,
 
@@ -65,13 +76,13 @@ def get_training_args(run_name: str, seed: int, **args):
         data_seed=42, # non-deterministic dataloader, put 42 for deterministic
     )
 
-N = 5
+N = 5  # default number of seeds per model (override with --seeds)
 
 # base configuration for training on 1b tokens
 base = {
     'N': N,    # number of models to train
     'kmer': 6, # vocab size = 4**kmer + special tokens
-    'epochs': 5,
+    'epochs': 10,
     'batch_size': 96,
     'max_length': 512,
     'eval_size': 10_000,
@@ -100,7 +111,7 @@ def get_config_90M() -> dict:
     (This one simply returns the default BERT configuration as provided by HuggingFace.)
     '''
     config = base.copy()
-    config['bertconfig'] = BertConfig(vocab_size=0)
+    config['bertconfig'] = BertConfig(vocab_size=0, tie_word_embeddings=False)  # untie input embeddings and MLM output head
     # setting vocab size to 0 because it will be updated after loading tokenizer
     return config
 
@@ -110,7 +121,8 @@ def get_config_90M_noT() -> dict:
     config = base.copy()
     config['bertconfig'] = BertConfig(
         num_hidden_layers=0,
-        vocab_size=0
+        vocab_size=0,
+        tie_word_embeddings=False,  # untie input embeddings and MLM output head
     )
     return config
 
@@ -124,6 +136,7 @@ def get_config_20M() -> dict:
         num_hidden_layers=8,
         num_attention_heads=8,
         vocab_size=0,
+        tie_word_embeddings=False,  # untie input embeddings and MLM output head
     )
     return config
 
@@ -137,5 +150,6 @@ def get_config_4M() -> dict:
         num_hidden_layers=6,
         num_attention_heads=8,
         vocab_size=0,
+        tie_word_embeddings=False,  # untie input embeddings and MLM output head
     )
     return config

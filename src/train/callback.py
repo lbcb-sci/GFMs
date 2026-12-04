@@ -35,10 +35,21 @@ class FisherCallback(TrainerCallback):
         self,
         keys: list[str],
         batch_size: int,
+        num_samples: int | None = 4096,
+        every_n_steps: int = 1000,
     ):
         super().__init__()
         self.keys = sorted(keys, key=len, reverse=True)
-        self.num_samples = None
+        # Fisher is computed at evaluations whose step is a multiple of every_n_steps (evaluation itself runs every
+        # eval_steps = 1,000; every_n_steps should be a multiple of it). Default: every evaluation, because the
+        # Fisher curves have transitions lasting ~3-8k steps that a 5k interval would miss.
+        # Noise of the estimate (measured on a v1 CDS model, std of the cls-group share over 500 subsets):
+        # 2,048 seqs 0.0070, 4,096 seqs 0.0045, 8,192 seqs 0.0029; curves differ by 0.01-0.08.
+        self.every_n_steps = every_n_steps
+        # Fisher is estimated on the first num_samples validation sequences (the eval loader is not shuffled, so it is
+        # the same subset at every evaluation; ~6% extra training time at 4,096). None = the whole validation split,
+        # which in v1 cost about as much as the 1,000 training steps between evaluations.
+        self.num_samples = num_samples
         self.batch_size = batch_size
 
     def _assign_group(self, param_name: str) -> str:
@@ -69,9 +80,10 @@ class FisherCallback(TrainerCallback):
             batch_size = next(iter(batch.values())).shape[0]
 
             model.zero_grad()
-            with torch.enable_grad():
+            # same precision as training: the Trainer's autocast does not cover this manual forward pass
+            with torch.enable_grad(), torch.autocast('cuda', dtype=torch.bfloat16, enabled=bool(args.bf16)):
                 outputs = model(**batch)
-                outputs.loss.backward()
+            outputs.loss.backward()
 
             for name, param in model.named_parameters():
                 if param.grad is not None:
@@ -105,6 +117,8 @@ class FisherCallback(TrainerCallback):
         **kwargs,
     ):
         out = super().on_evaluate(args, state, control, **kwargs)
+        if state.global_step % self.every_n_steps != 0:
+            return out
         group_fisher = self._compute_fisher(args, model, eval_dataloader)
         self._log_to_wandb(group_fisher, step=state.global_step)
         self._print_summary(group_fisher, state.global_step)

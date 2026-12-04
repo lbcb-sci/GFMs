@@ -8,6 +8,7 @@ from .utils import (
     create_results_dict,
     DATA_TOKENIZER_PAIRS,
     run_key,
+    select_pairs,
 )
 
 from .config import (

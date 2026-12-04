@@ -41,6 +41,25 @@ def topk_overlap(cosimA: Tensor, cosimB: Tensor, k: int) -> Tensor:
     
     return torch.mean(torch.as_tensor(overlaps))
 
+def topk_overlap_per_token(cosims: Tensor, k: int) -> Tensor:
+    '''
+    Per-token top-k Jaccard overlap, averaged over all model pairs.
+    cosims: (n_models, V, V) cosine similarity matrices. Returns a (V,) tensor.
+    Same quantity as `topk_overlap`, but kept per token instead of averaged over the vocabulary.
+    '''
+
+    n, V, _ = cosims.shape
+    eye = torch.eye(V, dtype=torch.bool, device=cosims.device)
+    neighbors = [torch.topk(c.masked_fill(eye, float('-inf')), k=k, dim=1).indices for c in cosims]  # (V, k) each
+
+    per_pair = []
+    for i in range(n):
+        for j in range(i + 1, n):
+            a, b = neighbors[i], neighbors[j]
+            inter = (a.unsqueeze(2) == b.unsqueeze(1)).any(dim=2).sum(dim=1).float()  # (V,)
+            per_pair.append(inter / (2 * k - inter))
+    return torch.stack(per_pair).mean(dim=0)
+
 def kl_divergence(p: Tensor, q: Tensor) -> Tensor:
     '''Base 2 KL-Div https://en.wikipedia.org/wiki/Kullback%E2%80%93Leibler_divergence'''
 

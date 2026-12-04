@@ -28,6 +28,8 @@ def main() -> None:
     args['tokenizer_name'] = cmdargs.tokenizer
     args['description'] = cmdargs.description
     args['data'] = cmdargs.data
+    args['seeds'] = cmdargs.seeds
+    args['resume_dir'] = cmdargs.resume_dir
 
     logger.info(f' training on {cmdargs.type}')
     logger.info(f' training on {args["epochs"]*args["train_size"]*args["max_length"]:,} tokens')
@@ -42,13 +44,18 @@ def parse_cmdline_args():
     parser.add_argument('--type', type=str, required=True, 
                         choices=['text', 'dna'], help='whether to train on text or dna')
     parser.add_argument('--data', type=str, required=True,
-                        choices=['wiki', 'og2', 'ncrna', 'cdna'], help='which dataset to train on')
+                        choices=['wiki', 'dna', 'og2', 'ncrna', 'cdna', 'cds'], help='which dataset to train on')
     parser.add_argument('--tokenizer', type=str, required=True, 
                         choices=['kmer', 'bpe'], help='the tokenizer to use, bpe or k-mer')
     parser.add_argument('--size', type=str, required=False, default='90M', 
                         choices=['4M', '20M', '90M'], help='what bert config to use [small, medium, large]')
     parser.add_argument('--description', type=str, required=False, default=None,
                         help='optional description to add to the run path')
+    parser.add_argument('--seeds', type=int, nargs='+', default=None,
+                        help='seeds to train, one model each (default: 1..N from the config)')
+    parser.add_argument('--resume-dir', type=str, default=None,
+                        help='existing run dir (<savedir>/runs/<name>) to continue: reuses it instead of creating a new '
+                             'one and resumes each seed from its latest checkpoint in <checkpoints>/<name>/<seed>')
     return parser.parse_args()
 
 
